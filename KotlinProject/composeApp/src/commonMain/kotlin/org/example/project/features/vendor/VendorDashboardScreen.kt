@@ -15,9 +15,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import org.example.project.core.utils.rememberLiveRouteSharing
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -25,6 +28,8 @@ fun VendorDashboardScreen(
     onStartRoute: () -> Unit,
     onStartFreeMovement: () -> Unit
 ) {
+    val sharing = rememberLiveRouteSharing()
+    val route by sharing.status.collectAsState()
     Scaffold(
         topBar = {
             TopAppBar(title = { Text("Meu trabalho") })
@@ -43,13 +48,13 @@ fun VendorDashboardScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "Compartilhar minha localização",
+                    if (route.active) route.message else "Compartilhar minha localização",
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                TextButton(onClick = onStartFreeMovement) {
-                    Text("Ativar GPS")
+                TextButton(onClick = if (route.active) sharing::stop else onStartFreeMovement) {
+                    Text(if (route.active) "Parar GPS" else "Ativar GPS")
                 }
             }
 

@@ -7,6 +7,7 @@ interface LocationTracker {
     suspend fun requestLocationPermission(): Boolean = true
     suspend fun getCurrentLocation(): Location?
     fun startTracking(onLocationUpdate: (Location) -> Unit)
+    fun startBackgroundTracking(onLocationUpdate: (Location) -> Unit) = startTracking(onLocationUpdate)
     fun stopTracking()
 }
 

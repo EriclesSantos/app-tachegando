@@ -1,14 +1,12 @@
 package org.example.project.features.vendor.err
 
-import kotlin.uuid.ExperimentalUuidApi
-import kotlin.uuid.Uuid
-
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
@@ -18,21 +16,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.example.project.core.domain.models.DemandCluster
 import org.example.project.core.data.RouteRepository
-import org.example.project.core.data.CatalogRepository
 import org.example.project.core.ui.maps.NativeMap
 import org.example.project.core.ui.maps.reserveSpaceAroundHtmlMap
-import org.example.project.core.utils.Location
-import org.example.project.core.utils.UiState
+import org.example.project.core.utils.rememberLiveRouteSharing
 import org.example.project.core.utils.rememberLocationTracker
 
-@OptIn(ExperimentalUuidApi::class)
 @Composable
 fun ActiveRouteScreen(
     routeId: String?,
@@ -42,70 +34,40 @@ fun ActiveRouteScreen(
     var clusters by remember { mutableStateOf<List<DemandCluster>>(emptyList()) }
     val tracker = rememberLocationTracker()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var currentLocation by remember(routeId) { mutableStateOf<Location?>(null) }
-    val traveledPoints = remember(routeId) { mutableStateListOf<Location>() }
-    var sharingMessage by remember(routeId) { mutableStateOf("Aguardando localização do aparelho…") }
-    var sharingError by remember(routeId) { mutableStateOf(false) }
+    val sharing = rememberLiveRouteSharing()
+    val sharingStatus by sharing.status.collectAsState()
+    var permissionError by remember(routeId) { mutableStateOf<String?>(null) }
+    var startedOnce by rememberSaveable(routeId) { mutableStateOf(false) }
     var retrySharing by remember(routeId) { mutableIntStateOf(0) }
     var topControlsHeight by remember { mutableIntStateOf(0) }
     var bottomPanelHeight by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(routeId, retrySharing, lifecycle) {
-        sharingError = false
+        permissionError = null
+        if (sharing.worksInBackground && (sharingStatus.active || startedOnce && retrySharing == 0)) {
+            startedOnce = true
+            return@LaunchedEffect
+        }
         if (!tracker.supportsTracking) {
-            sharingMessage = "Localização indisponível. No navegador, abra o app por HTTPS."
+            permissionError = "Localização indisponível. No navegador, abra o app por HTTPS."
             return@LaunchedEffect
         }
         if (!tracker.requestLocationPermission()) {
-            sharingMessage = "Autorize a localização para aparecer no mapa."
-            sharingError = true
+            permissionError = "Autorize a localização para aparecer no mapa."
             return@LaunchedEffect
         }
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            currentLocation = null
-            traveledPoints.clear()
-            sharingMessage = "Aguardando localização do aparelho…"
-            sharingError = false
-            val sessionId = Uuid.random().toString()
-            val updates = Channel<Location>(Channel.CONFLATED)
-            try {
-                val begun = CatalogRepository.beginMapSession(sessionId)
-                if (begun is UiState.Error) {
-                    sharingMessage = begun.message
-                    sharingError = true
-                    return@repeatOnLifecycle
+
+        if (sharing.worksInBackground) {
+            startedOnce = true
+            sharing.start(tracker)
+        } else {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                try {
+                    sharing.start(tracker)
+                    awaitCancellation()
+                } finally {
+                    sharing.stop()
                 }
-                tracker.startTracking { fix ->
-                    currentLocation = fix
-                    updates.trySend(fix)
-                }
-                while (true) {
-                    val fix = withTimeoutOrNull(20_000) { updates.receive() }
-                    if (fix == null) {
-                        currentLocation = null
-                        sharingMessage = "Sem sinal recente de GPS. Confira a localização do aparelho."
-                        sharingError = true
-                        continue
-                    }
-                    val sent = CatalogRepository.publishMapPosition(sessionId, fix)
-                    when (sent) {
-                        is UiState.Success -> {
-                            if (traveledPoints.lastOrNull() != fix) traveledPoints.add(fix)
-                            sharingMessage = "Sua localização aparece no mapa."
-                            sharingError = false
-                        }
-                        is UiState.Error -> {
-                            sharingMessage = sent.message
-                            sharingError = true
-                        }
-                        UiState.Loading -> Unit
-                    }
-                    delay(5_000)
-                }
-            } finally {
-                tracker.stopTracking()
-                updates.close()
-                withContext(NonCancellable) { CatalogRepository.endMapSession(sessionId) }
             }
         }
     }
@@ -128,13 +90,16 @@ fun ActiveRouteScreen(
         NativeMap(
             modifier = Modifier.fillMaxSize()
                 .reserveSpaceAroundHtmlMap(topControlsHeight, bottomPanelHeight),
-            userLocation = currentLocation,
-            traveledPoints = traveledPoints
+            userLocation = sharingStatus.location,
+            traveledPoints = sharingStatus.traveled
         )
 
         // Botão de voltar/encerrar no topo
         Button(
-            onClick = onStopRoute,
+            onClick = {
+                sharing.stop()
+                onStopRoute()
+            },
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -163,11 +128,16 @@ fun ActiveRouteScreen(
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                 )
                 Text(
-                    sharingMessage,
+                    permissionError ?: sharingStatus.message,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (sharingError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (permissionError != null || sharingStatus.hasError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (sharingError) TextButton(onClick = { retrySharing++ }) { Text("Tentar novamente") }
+                if (permissionError != null || sharingStatus.hasError || startedOnce && !sharingStatus.active) {
+                    TextButton(onClick = {
+                        sharing.stop()
+                        retrySharing++
+                    }) { Text("Tentar novamente") }
+                }
 
                 if (routeId == null) return@Column
                 Spacer(modifier = Modifier.height(12.dp))

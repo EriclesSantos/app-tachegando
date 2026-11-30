@@ -6,6 +6,12 @@
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Use o Face ID para desbloquear sua sessão no Tá Chegando.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Compartilhe sua posição com clientes durante uma jornada, inclusive com a tela bloqueada.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
